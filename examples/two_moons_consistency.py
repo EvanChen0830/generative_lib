@@ -10,8 +10,10 @@ from sklearn.datasets import make_moons
 from torch.utils.data import DataLoader
 
 from generative_lib.consistency_model.method.consistency_model import ConsistencyModel
+from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
 from generative_lib.consistency_model.sampler.base import BaseConsistencyModelSampler
 from generative_lib.consistency_model.trainer.base import BaseConsistencyModelTrainer
+from generative_lib.consistency_model.trainer.improved import ImprovedConsistencyModelTrainer
 from generative_lib.metrics.distance import calculate_frechet_distance, compute_statistics
 from generative_lib.utils.logger import Logger
 from generative_lib.utils.tracker import ModelTracker
@@ -88,8 +90,15 @@ def build_parser():
     default_output_dir = repo_root / "runs" / "examples" / "two_moons_consistency"
     parser = argparse.ArgumentParser(description="Two-moons consistency model example")
     parser.add_argument("--mode", choices=["conditional", "unconditional"], default="conditional")
+    parser.add_argument(
+        "--recipe",
+        choices=["ct", "ict"],
+        default="ct",
+        help="ct: EMA-teacher consistency training with a diffusion warm start; ict: improved CT from scratch "
+        "(stable here but behind ct on two moons: 1-step SWD 0.050 vs 0.030).",
+    )
     parser.add_argument("--epochs", type=int, default=400)
-    parser.add_argument("--pretrain-epochs", type=int, default=100)
+    parser.add_argument("--pretrain-epochs", type=int, default=None, help="Default: 100 for ct, 0 for ict.")
     parser.add_argument("--num-samples", type=int, default=250)
     parser.add_argument("--train-size", type=int, default=20000)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -99,7 +108,9 @@ def build_parser():
     parser.add_argument("--num-scales", type=int, default=120)
     parser.add_argument("--min-scales", type=int, default=2)
     parser.add_argument("--sample-steps", type=int, default=8)
-    parser.add_argument("--sigma-min", type=float, default=0.05)
+    parser.add_argument("--sigma-min", type=float, default=None, help="Default: 0.05 for ct, 0.002 for ict.")
+    parser.add_argument("--ict-initial-scales", type=int, default=10)
+    parser.add_argument("--ict-final-scales", type=int, default=1280)
     parser.add_argument("--sigma-max", type=float, default=80.0)
     parser.add_argument("--sigma-data", type=float, default=1.0, help="Std of the standardized data.")
     parser.add_argument("--target-ema-start", type=float, default=0.99)
@@ -108,9 +119,9 @@ def build_parser():
         action="store_true",
         help="Use the progressive N(k) and target-EMA schedules for training from scratch.",
     )
-    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--lr", type=float, default=None, help="Default: 5e-4 for ct, 1e-4 for ict (5e-4 diverges).")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--ema-decay", type=float, default=0.9999)
+    parser.add_argument("--ema-decay", type=float, default=None, help="Default: 0.9999 for ct, 0.999 for ict.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=default_output_dir)
@@ -122,8 +133,38 @@ def build_parser():
     return parser
 
 
+def build_method(args) -> ConsistencyModel:
+    """Builds the CT or iCT method from the parsed arguments."""
+    if args.recipe == "ict":
+        return ImprovedConsistencyModel(
+            sigma_min=args.sigma_min,
+            sigma_max=args.sigma_max,
+            sigma_data=args.sigma_data,
+            initial_scales=args.ict_initial_scales,
+            final_scales=args.ict_final_scales,
+        )
+    return ConsistencyModel(
+        num_scales=args.num_scales,
+        min_scales=args.min_scales,
+        sigma_min=args.sigma_min,
+        sigma_max=args.sigma_max,
+        sigma_data=args.sigma_data,
+        target_ema_start=args.target_ema_start,
+        use_scale_schedule=args.use_ct_schedules,
+        use_ema_schedule=args.use_ct_schedules,
+    )
+
+
 def main():
     args = build_parser().parse_args()
+    if args.pretrain_epochs is None:
+        args.pretrain_epochs = 0 if args.recipe == "ict" else 100
+    if args.sigma_min is None:
+        args.sigma_min = 0.002 if args.recipe == "ict" else 0.05
+    if args.lr is None:
+        args.lr = 1e-4 if args.recipe == "ict" else 5e-4
+    if args.ema_decay is None:
+        args.ema_decay = 0.999 if args.recipe == "ict" else 0.9999
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
@@ -167,16 +208,7 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     total_schedule_epochs = max(args.pretrain_epochs + args.epochs, 1)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_schedule_epochs)
-    method = ConsistencyModel(
-        num_scales=args.num_scales,
-        min_scales=args.min_scales,
-        sigma_min=args.sigma_min,
-        sigma_max=args.sigma_max,
-        sigma_data=args.sigma_data,
-        target_ema_start=args.target_ema_start,
-        use_scale_schedule=args.use_ct_schedules,
-        use_ema_schedule=args.use_ct_schedules,
-    )
+    method = build_method(args)
 
     logger = Logger(
         project_name=args.project_name,
@@ -188,6 +220,7 @@ def main():
         {
             "epochs": args.epochs,
             "pretrain_epochs": args.pretrain_epochs,
+            "recipe": args.recipe,
             "mode": args.mode,
             "train_size": args.train_size,
             "batch_size": args.batch_size,
@@ -220,7 +253,8 @@ def main():
         logger=logger,
         save_every_n_epochs=args.save_every,
     )
-    trainer = BaseConsistencyModelTrainer(
+    trainer_cls = ImprovedConsistencyModelTrainer if args.recipe == "ict" else BaseConsistencyModelTrainer
+    trainer = trainer_cls(
         method=method,
         model=model,
         optimizer=optimizer,

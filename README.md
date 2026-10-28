@@ -9,7 +9,7 @@ A modular, extensible PyTorch library for generative models, currently supportin
   - Gaussian Diffusion (DDPM) and Classifier-Free Guidance (CFG Diffusion)
   - EDM (Karras et al. 2022): preconditioned denoiser, log-normal noise training, Heun/Euler sampler with optional churn and CFG
   - Flow Matching (Optimal Transport Conditional Flow Matching)
-  - Consistency Models (Skeleton)
+  - Consistency Models: consistency training (CT) with an EDM warm start, and improved CT (iCT)
 - **Inverse Problem Solving**:
   - **DPS** (Diffusion Posterior Sampling) — gradient-based soft guidance toward measurement consistency
   - **RePaint** — hard replacement inpainting with jump-back resampling for known/unknown region harmonization

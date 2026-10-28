@@ -8,8 +8,9 @@ Current examples:
   stochastic churn and CFG against a held-out test set (FD + sliced Wasserstein)
 - `two_moons_consistency.py`: consistency training on two moons. Run conditional
   and unconditional models separately with ``--mode conditional`` and
-  ``--mode unconditional``; the default EDM warm start and eight-step sampler
-  are the quality-oriented configuration.
+  ``--mode unconditional``. ``--recipe ct`` (default: EDM warm start + EMA-teacher CT)
+  is the quality-oriented configuration; ``--recipe ict`` trains improved CT
+  (Song & Dhariwal 2023) from scratch.
 - `two_moons_flow.py`: unconditional flow matching on two moons
 - `two_moons_inverse.py`: inverse-problem samplers on top of diffusion
 - `test_evaluator.py`: evaluator and metric smoke test

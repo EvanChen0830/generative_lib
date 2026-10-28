@@ -45,8 +45,9 @@ Push the state-of-the-art in Flow Matching.
 
 Fast one-step or few-step generation.
 
-- [ ] **Consistency Training (CT)**:
-  - [ ] Implement Consistency Loss (enforcing $f(x_t, t) = f(x_{t'}, t')$).
+- [x] **Consistency Training (CT)**:
+  - [x] Implement Consistency Loss (enforcing $f(x_t, t) = f(x_{t'}, t')$).
+  - [x] Improved CT (iCT): pseudo-Huber loss, log-normal noise pairs, doubling curriculum, online teacher.
   - [ ] Support searching for optimal time discretization.
 - [ ] **Consistency Distillation (CD)**:
   - [ ] Distill a pre-trained Diffusion model into a Consistency Model.
