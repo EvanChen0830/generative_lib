@@ -272,3 +272,68 @@ def test_multistep_sampler_never_steps_at_sigma_min() -> None:
     assert abs(model.noise_levels[0] - method.sigma_max) < 1e-3
     assert all(level > method.sigma_min * 1.01 for level in model.noise_levels)
     assert model.noise_levels == sorted(model.noise_levels, reverse=True)
+
+
+def test_ict_curriculum_doubles_scales_and_uses_online_teacher() -> None:
+    """N(k) doubles from s0 to s1 in equal stages, and the target EMA rate is 0."""
+    from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
+
+    method = ImprovedConsistencyModel(initial_scales=10, final_scales=80)
+    observed = []
+    for step in range(0, 1000, 250):
+        method.set_training_progress(train_step=step, total_train_steps=1000)
+        observed.append(method.current_num_scales())
+
+    assert observed == [11, 21, 41, 81]
+    assert method.compute_target_ema_rate() == 0.0
+
+
+def test_ict_noise_pairs_follow_discretized_lognormal() -> None:
+    """Pair indices are drawn with the log-normal mass of each interval of the ascending grid."""
+    from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
+
+    torch.manual_seed(0)
+    method = ImprovedConsistencyModel(p_mean=-1.1, p_std=2.0)
+    sigmas = method._build_karras_sigmas(41, torch.device("cpu")).flip(0)
+    idx = method._sample_level_pairs(sigmas, 200000)
+
+    log_sigma = torch.log(sigmas[idx])
+    assert bool((idx >= 0).all()) and bool((idx < 40).all())
+    assert abs(float(log_sigma.mean()) - -1.1) < 0.25
+    assert abs(float(log_sigma.std()) - 2.0) < 0.25
+
+
+def test_ict_loss_is_finite_and_trains_the_online_model() -> None:
+    """The weighted pseudo-Huber loss is positive and finite and back-propagates into the online model only.
+
+    (It does not vanish for the exact consistency function: CT pairs share one noise draw, which is not the
+    ODE trajectory, so only the gradient is unbiased in the limit, not the loss value.)
+    """
+    from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
+
+    torch.manual_seed(0)
+    method = ImprovedConsistencyModel(sigma_data=1.0)
+    method.set_training_progress(train_step=0, total_train_steps=10)
+    model, teacher = RecordingModel(), RecordingModel()
+    loss = method.compute_loss(model, torch.randn(512, 2), teacher_model=teacher)["loss"]
+    loss.backward()
+
+    assert torch.isfinite(loss) and float(loss.detach()) > 0
+    assert model.scale.grad is not None and teacher.scale.grad is None
+
+
+def test_ict_trainer_samples_from_online_ema() -> None:
+    """iCT samples from the EMA of the online model, not from the (unaveraged) target."""
+    from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
+    from generative_lib.consistency_model.trainer.improved import ImprovedConsistencyModelTrainer
+
+    model = RecordingModel()
+    trainer = ImprovedConsistencyModelTrainer(
+        method=ImprovedConsistencyModel(),
+        model=model,
+        optimizer=torch.optim.SGD(model.parameters(), lr=0.1),
+        feature_keys=[],
+        label_keys=["x"],
+        device="cpu",
+    )
+    assert trainer.get_sampling_model() is trainer.ema_model
