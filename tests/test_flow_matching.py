@@ -49,3 +49,35 @@ def test_flow_sampler_integrates_on_the_requested_device() -> None:
 
     torch.testing.assert_close(samples, expected)
     assert not samples.requires_grad
+
+
+class GaussianVelocityOracle(nn.Module):
+    """Exact marginal velocity E[x_1 - x_0 | x_t] of the linear path (sigma_min = 0) for data ~ N(mean, std^2)."""
+
+    def __init__(self, mean: float, std: float) -> None:
+        """Initializes the oracle."""
+        super().__init__()
+        self.mean, self.std = mean, std
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        condition: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Returns mean + Cov(x_1 - x_0, x_t) / Var(x_t) * (x - t * mean)."""
+        del condition
+        t = t.view(-1, *([1] * (x.ndim - 1)))
+        var = (1 - t) ** 2 + t**2 * self.std**2
+        return self.mean + (t * self.std**2 - (1 - t)) / var * (x - t * self.mean)
+
+
+def test_flow_sampler_with_exact_velocity_recovers_gaussian_data() -> None:
+    """Euler integration of the exact velocity converges to the data distribution."""
+    torch.manual_seed(0)
+    sampler = BaseFlowMatchingSampler(FlowMatching(), GaussianVelocityOracle(2.0, 0.5), device="cpu", steps=200)
+
+    samples = sampler.sample(num_samples=50000, shape=[1])
+
+    assert abs(float(samples.mean()) - 2.0) < 0.01
+    assert abs(float(samples.std()) - 0.5) < 0.01
