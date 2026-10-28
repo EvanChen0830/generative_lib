@@ -20,16 +20,13 @@ class SDEditSampler(BaseInverseSampler):
         x_t, time_seq = self._initialize_state(current_batch_size, shape)
         
         for i, t_idx in enumerate(tqdm(time_seq, desc="SDEdit Steps", leave=False)):
-            prev_t_idx = t_idx - (self.method.timesteps // self.steps)
-            if prev_t_idx < 0: prev_t_idx = -1 
+            prev_t_idx = self._prev_index(time_seq, i)
             
             alpha_bar_t = self._get_alpha_bar(t_idx, len(shape))
             alpha_bar_prev = self._get_alpha_bar(prev_t_idx, len(shape))
-            t_float = t_idx / self.method.timesteps
             
             with torch.no_grad():
-                pred_noise = self.method.predict(self.model, x_t, t_float, condition)
-                pred_x0 = (x_t - torch.sqrt(1 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
+                pred_x0, pred_noise = self._predict(x_t, t_idx, alpha_bar_t, condition)
                 
                 dir_xt = torch.sqrt(1 - alpha_bar_prev) * pred_noise
                 x_prev = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt

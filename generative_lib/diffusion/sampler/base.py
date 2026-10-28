@@ -135,22 +135,24 @@ class BaseDiffusionSampler(BaseSampler):
                 t_cfg = torch.full(
                     (x_in.shape[0],), t_idx, device=self.device, dtype=torch.long
                 )
-                noise_pred_all = self.method.predict(self.model, x_in, t_cfg, c_in)
-                eps_cond, eps_uncond = torch.chunk(noise_pred_all, 2, dim=0)
+                output_all = self.method.predict(self.model, x_in, t_cfg, c_in)
+                out_cond, out_uncond = torch.chunk(output_all, 2, dim=0)
                 
-                pred_noise = eps_uncond + self.guidance_scale * (eps_cond - eps_uncond)
+                # Guidance on the raw output: every prediction type is affine in it at fixed x_t, so this equals
+                # guiding the noise.
+                output = out_uncond + self.guidance_scale * (out_cond - out_uncond)
                 
             else:
                 # Standard
-                pred_noise = self.method.predict(self.model, x_t, t_idx_tensor, condition)
+                output = self.method.predict(self.model, x_t, t_idx_tensor, condition)
+
+            # The output is noise, x0 or v (method.prediction_type): convert it to both.
+            pred_x0, pred_noise = self.method.split_prediction(output, x_t, alpha_bar_t)
 
             # Update Step
             if self.sampler_type == "ddim":
                 # DDIM Step (Deterministic, sigma=0)
                 # x_{t-1} = sqrt(alpha_prev) * ( (x_t - sqrt(1-alpha_t)*eps) / sqrt(alpha_t) ) + sqrt(1-alpha_prev)*eps
-                
-                # "Predicted x0"
-                pred_x0 = (x_t - torch.sqrt(1 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
                 
                 # Direction pointing to xt
                 dir_xt = torch.sqrt(1 - alpha_bar_prev) * pred_noise
@@ -162,8 +164,6 @@ class BaseDiffusionSampler(BaseSampler):
                 
             elif self.sampler_type == "ddpm":
                 # DDPM Step
-                # Recalculate x0 (same formula)
-                pred_x0 = (x_t - torch.sqrt(1 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
                 dir_xt = torch.sqrt(1 - alpha_bar_prev) * pred_noise
                 x_mean = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt
                 

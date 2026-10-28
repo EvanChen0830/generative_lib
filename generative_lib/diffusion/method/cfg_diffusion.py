@@ -17,8 +17,8 @@ class CFGDiffusion(GaussianDiffusion):
         unconditional_value: float = -1.0,
         schedule: str = "linear",
         timesteps: int = 1000,
-        beta_start: float = 1e-4,
-        beta_end: float = 0.02,
+        beta_start: Optional[float] = None,
+        beta_end: Optional[float] = None,
         prediction_type: str = "epsilon",
     ):
         super().__init__(schedule, timesteps, beta_start, beta_end, prediction_type)

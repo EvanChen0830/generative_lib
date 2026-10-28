@@ -15,10 +15,14 @@ class GaussianDiffusion(BaseMethod):
         self,
         schedule: str = "linear",
         timesteps: int = 1000,
-        beta_start: float = 1e-4,
-        beta_end: float = 0.02,
+        beta_start: Optional[float] = None,
+        beta_end: Optional[float] = None,
         prediction_type: str = "epsilon", # 'epsilon' (noise) or 'sample' (x_0) or 'v_prediction'
     ):
+        """beta_start / beta_end: the linear schedule's endpoints (default 1e-4, 0.02); for the cosine schedule the
+        clip applied to its betas (default 1e-4, 0.9999). The cosine schedule ends at alpha_bar_T ~ 0, so with the
+        default clip a sampler's first x0 estimate divides by ~sqrt(1e-8): pass a lower beta_end (e.g. 0.5) to keep
+        alpha_bar_T away from 0."""
         super().__init__()
         self.schedule = schedule
         self.timesteps = timesteps
@@ -26,9 +30,11 @@ class GaussianDiffusion(BaseMethod):
 
         # Define betas and alphas
         if schedule == "linear":
-            self.betas = torch.linspace(beta_start, beta_end, timesteps)
+            self.betas = torch.linspace(1e-4 if beta_start is None else beta_start,
+                                        0.02 if beta_end is None else beta_end, timesteps)
         elif schedule == "cosine":
-            self.betas = self._cosine_beta_schedule(timesteps)
+            self.betas = self._cosine_beta_schedule(timesteps).clamp(
+                1e-4 if beta_start is None else beta_start, 0.9999 if beta_end is None else beta_end)
         else:
             raise NotImplementedError(f"Schedule {schedule} not implemented")
 
@@ -48,6 +54,19 @@ class GaussianDiffusion(BaseMethod):
         alphas_cumprod = alphas_cumprod / alphas_cumprod[0]
         betas = 1 - (alphas_cumprod[1:] / alphas_cumprod[:-1])
         return torch.clip(betas, 0.0001, 0.9999)
+
+    def split_prediction(self, output: torch.Tensor, x_t: torch.Tensor,
+                         alpha_bar_t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """The model's output at x_t -> (predicted x0, predicted noise), whatever `prediction_type` it was trained on
+        (the targets in compute_loss). Samplers step with these two, so every prediction type samples correctly."""
+        sqrt_a, sqrt_1ma = torch.sqrt(alpha_bar_t), torch.sqrt(1 - alpha_bar_t)
+        if self.prediction_type == "epsilon":
+            return (x_t - sqrt_1ma * output) / sqrt_a, output
+        if self.prediction_type == "sample":
+            return output, (x_t - sqrt_a * output) / sqrt_1ma
+        if self.prediction_type == "v_prediction":       # v = sqrt(a) eps - sqrt(1-a) x0
+            return sqrt_a * x_t - sqrt_1ma * output, sqrt_1ma * x_t + sqrt_a * output
+        raise NotImplementedError(f"prediction_type {self.prediction_type} not implemented")
 
     def compute_loss(self, model: nn.Module, x: torch.Tensor, condition: Optional[torch.Tensor] = None) -> Dict[str, torch.Tensor]:
         """Computes DDPM MSE loss."""
