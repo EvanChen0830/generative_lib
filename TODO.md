@@ -32,12 +32,12 @@ Push the state-of-the-art in Flow Matching.
 
 - [x] **Conditional Flow Matching (CFM)**:
   - [x] Ensure explicit support for class-conditional vector fields.
-- [x] **Optimal Transport (OT)**:
-  - [x] Implement OT-Plan for cleaner couplings between noise and data.
-  - [x] Reduces curvature -> faster sampling.
-- [x] **Rectified Flow**:
-  - [x] Implement Reflow procedure (training on generated data-noise pairs) to straighten trajectories further.
-  - [x] 1-Rectified Flow, 2-Rectified Flow.
+- [ ] **Optimal Transport (OT)**: (added in `ac7b3c5`, removed from `FlowMatching` in `70c6fe1`; re-add)
+  - [ ] Implement OT-Plan for cleaner couplings between noise and data.
+  - [ ] Reduces curvature -> faster sampling.
+- [ ] **Rectified Flow**: (added in `ac7b3c5`, removed in `70c6fe1`; re-add)
+  - [ ] Implement Reflow procedure (training on generated data-noise pairs) to straighten trajectories further.
+  - [ ] 1-Rectified Flow, 2-Rectified Flow.
 
 ## 🔄 Priority 4: Consistency Models
 
