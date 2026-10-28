@@ -218,3 +218,57 @@ def test_fixed_ct_configuration_keeps_the_paper_warm_start_settings() -> None:
 
     assert method.current_num_scales() == 32
     assert method.compute_target_ema_rate() == 0.99
+
+
+class GaussianConsistencyOracle(nn.Module):
+    """Network whose wrapped output is the exact consistency function for data ~ N(mean, std^2): the
+    probability-flow ODE map x_sigma -> x_{sigma_min} = mean + sqrt(std^2 + sigma_min^2) / sqrt(std^2 + sigma^2) * (x - mean).
+    """
+
+    def __init__(self, method: ConsistencyModel, mean: float, std: float) -> None:
+        """Initializes the oracle for ``method``'s preconditioning."""
+        super().__init__()
+        self.anchor = nn.Parameter(torch.zeros(()))
+        self.method, self.mean, self.std = method, mean, std
+        self.noise_levels: list[float] = []
+
+    def forward(
+        self,
+        x_in: torch.Tensor,
+        t: torch.Tensor,
+        condition: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Returns F such that c_skip * x + c_out * F is the exact consistency function."""
+        del condition
+        m = self.method
+        sigma = torch.exp(4 * t).view(-1, *([1] * (x_in.ndim - 1)))
+        self.noise_levels.append(float(sigma.flatten()[0]))
+        x = x_in * torch.sqrt(sigma**2 + m.sigma_data**2)
+        target = self.mean + (self.std**2 + m.sigma_min**2) ** 0.5 / torch.sqrt(self.std**2 + sigma**2) * (x - self.mean)
+        c_skip = m.sigma_data**2 / ((sigma - m.sigma_min) ** 2 + m.sigma_data**2)
+        c_out = (sigma - m.sigma_min) * m.sigma_data / torch.sqrt(sigma**2 + m.sigma_data**2)
+        return (target - c_skip * x) / c_out
+
+
+def test_exact_consistency_function_recovers_gaussian_data() -> None:
+    """With the exact consistency function, the default sigma_max gives the data distribution in one and few steps."""
+    torch.manual_seed(0)
+    method = ConsistencyModel(sigma_data=1.0)
+    for steps in (1, 4):
+        samples = BaseConsistencyModelSampler(
+            method, GaussianConsistencyOracle(method, 2.0, 0.5), device="cpu", steps=steps,
+        ).sample(num_samples=50000, shape=[1])
+        assert abs(float(samples.mean()) - 2.0) < 0.02, steps
+        assert abs(float(samples.std()) - (0.5**2 + 0.05**2) ** 0.5) < 0.01, steps
+
+
+def test_multistep_sampler_never_steps_at_sigma_min() -> None:
+    """``steps`` model calls, all above sigma_min: re-noising to sigma_min would be a no-op."""
+    method = ConsistencyModel()
+    model = GaussianConsistencyOracle(method, 0.0, 1.0)
+    BaseConsistencyModelSampler(method, model, device="cpu", steps=3).sample(num_samples=4, shape=[1])
+
+    assert len(model.noise_levels) == 3
+    assert abs(model.noise_levels[0] - method.sigma_max) < 1e-3
+    assert all(level > method.sigma_min * 1.01 for level in model.noise_levels)
+    assert model.noise_levels == sorted(model.noise_levels, reverse=True)

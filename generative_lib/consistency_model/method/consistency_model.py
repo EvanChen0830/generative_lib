@@ -8,12 +8,16 @@ from ...core.base_method import BaseMethod
 
 
 class ConsistencyModel(BaseMethod):
-    """Consistency Model trained against an exponential-moving-average teacher."""
+    """Consistency Model trained against an exponential-moving-average teacher.
+
+    Sampling starts from N(0, sigma_max^2), which matches the noised data only when sigma_max >> sigma_data
+    (Song et al. use 80). Set ``sigma_data`` to the data's standard deviation (about 1.0 for standardized data).
+    """
 
     def __init__(
         self,
         sigma_min: float = 0.05,
-        sigma_max: float = 1.0,
+        sigma_max: float = 80.0,
         sigma_data: float = 0.5,
         rho: float = 7.0,
         num_scales: int = 120,

@@ -118,7 +118,9 @@ class BaseConsistencyModelSampler(BaseSampler):
         if self.steps <= 1:
             return self.method.predict(self.model, x, float(self.method.sigma_max), condition)
 
-        sigmas = self.method.sample_seq_sigmas(self.steps, self.device)
+        # steps + 1 levels from sigma_max to sigma_min, dropping sigma_min: re-noising to sigma_min adds no noise and
+        # the consistency function is the identity there, so that step would be a no-op.
+        sigmas = self.method.sample_seq_sigmas(self.steps + 1, self.device)[:-1]
         x = self.method.predict(self.model, x, float(sigmas[0]), condition)
 
         for sigma in sigmas[1:]:
