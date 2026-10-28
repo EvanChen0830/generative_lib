@@ -1,4 +1,5 @@
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -15,17 +16,16 @@ from generative_lib.utils.logger import Logger
 from generative_lib.utils.tracker import ModelTracker
 
 
-class SinusoidalPosEmb(nn.Module):
-    def __init__(self, dim):
+class FourierEmb(nn.Module):
+    """Sinusoidal embedding of the noise input 0.25 * log(sigma), which spans only about [-0.75, 1.1]: frequencies
+    1..16 keep it informative (the usual 1..1e-4 transformer band is nearly constant over that range)."""
+
+    def __init__(self, dim, scale=16.0):
         super().__init__()
-        self.dim = dim
+        self.register_buffer("freqs", torch.exp(torch.linspace(0, math.log(scale), dim // 2)))
 
     def forward(self, x):
-        device = x.device
-        half_dim = self.dim // 2
-        emb = np.log(10000) / max(half_dim - 1, 1)
-        emb = torch.exp(torch.arange(half_dim, device=device) * -emb)
-        emb = x[:, None] * emb[None, :]
+        emb = x[:, None] * self.freqs[None, :]
         return torch.cat((emb.sin(), emb.cos()), dim=-1)
 
 
@@ -33,16 +33,14 @@ class UnconditionalMLP(nn.Module):
     def __init__(self, data_dim=2, time_dim=128, hidden_dim=512):
         super().__init__()
         self.time_mlp = nn.Sequential(
-            SinusoidalPosEmb(time_dim),
+            FourierEmb(time_dim),
             nn.Linear(time_dim, hidden_dim),
             nn.SiLU(),
         )
         self.net = nn.Sequential(
             nn.Linear(data_dim + hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, data_dim),
         )
@@ -59,16 +57,14 @@ class ConditionalMLP(nn.Module):
         super().__init__()
         self.cond_emb = nn.Embedding(2, cond_dim)
         self.time_mlp = nn.Sequential(
-            SinusoidalPosEmb(time_dim),
+            FourierEmb(time_dim),
             nn.Linear(time_dim, hidden_dim),
             nn.SiLU(),
         )
         self.net = nn.Sequential(
             nn.Linear(data_dim + cond_dim + hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, data_dim),
         )
