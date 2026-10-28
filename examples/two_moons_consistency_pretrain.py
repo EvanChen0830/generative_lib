@@ -83,7 +83,7 @@ class ConditionalMLP(nn.Module):
 
 
 def sample_diffusion_euler(method, model, device, num_samples, shape, steps, condition=None):
-    x = torch.randn((num_samples, *shape), device=device) * (method.sigma_max * 1.5)
+    x = torch.randn((num_samples, *shape), device=device) * method.sigma_max
     sigmas = method.sample_seq_sigmas(steps, device, schedule="exponential")
     for i in range(len(sigmas) - 1):
         sigma = sigmas[i]
@@ -119,8 +119,8 @@ def build_parser():
     parser.add_argument("--min-scales", type=int, default=100)
     parser.add_argument("--sample-steps", type=int, default=100)
     parser.add_argument("--sigma-min", type=float, default=0.05)
-    parser.add_argument("--sigma-max", type=float, default=1.0)
-    parser.add_argument("--sigma-data", type=float, default=0.5)
+    parser.add_argument("--sigma-max", type=float, default=80.0)
+    parser.add_argument("--sigma-data", type=float, default=1.0, help="Std of the standardized data.")
     parser.add_argument("--target-ema-start", type=float, default=0.95)
     parser.add_argument("--unconditional-value", type=float, default=-1.0)
     parser.add_argument("--lr", type=float, default=5e-4)
