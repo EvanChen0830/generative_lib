@@ -55,5 +55,5 @@ Fast one-step or few-step generation.
 
 **Branch**: `develop` (or specific feature branch if large)
 
-- [ ] **Solver Choices**: Runge-Kutta 4, Euler, Heun.
+- [ ] **Solver Choices**: Runge-Kutta 4, Euler, Heun. (Euler + Heun done for EDM in `diffusion/sampler/edm.py`.)
 - [ ] **Architectures**: U-Net 1D/2D, DiT.

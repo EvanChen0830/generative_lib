@@ -7,6 +7,7 @@ A modular, extensible PyTorch library for generative models, currently supportin
 - **Modular Design**: unified `BaseMethod`, `BaseTrainer`, and `BaseSampler` API.
 - **Multiple Methods**:
   - Gaussian Diffusion (DDPM) and Classifier-Free Guidance (CFG Diffusion)
+  - EDM (Karras et al. 2022): preconditioned denoiser, log-normal noise training, Heun/Euler sampler with optional churn and CFG
   - Flow Matching (Optimal Transport Conditional Flow Matching)
   - Consistency Models (Skeleton)
 - **Inverse Problem Solving**:
@@ -46,7 +47,8 @@ generative_lib/
 │   │   ├── base_inverse.py   # Base class for inverse problem samplers
 │   │   ├── dps.py            # Diffusion Posterior Sampling
 │   │   ├── repaint.py        # RePaint inpainting
-│   │   └── sdedit.py         # SDEdit mid-step denoising
+│   │   ├── sdedit.py         # SDEdit mid-step denoising
+│   │   └── edm.py            # EDM Heun/Euler sampler
 │   └── trainer/        # Diffusion-specific trainer
 ├── flow_matching/      # Flow Matching implementation
 ├── consistency_model/  # Consistency Model implementation
@@ -230,6 +232,7 @@ samples = sampler.sample(num_samples=200, shape=[2])
 Check the `examples/` folder for running code:
 
 - `two_moons_diffusion.py`: Conditional Diffusion on 2D data.
+- `two_moons_edm.py`: Conditional EDM on 2D data (Heun / Euler / churn / CFG).
 - `two_moons_flow.py`: Flow Matching on 2D data.
 - `two_moons_inverse.py`: Inverse problem solving (DPS, RePaint, SDEdit) on 2D data.
 - `test_evaluator.py`: Evaluation utilities demo.

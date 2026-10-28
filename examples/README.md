@@ -4,6 +4,8 @@ This folder should contain source example scripts only.
 
 Current examples:
 - `two_moons_diffusion.py`: conditional diffusion / CFG sampling on two moons
+- `two_moons_edm.py`: conditional EDM (Karras et al. 2022) on two moons; compares Heun, Euler,
+  stochastic churn and CFG against a held-out test set (FD + sliced Wasserstein)
 - `two_moons_consistency.py`: consistency training on two moons. Run conditional
   and unconditional models separately with ``--mode conditional`` and
   ``--mode unconditional``; the default EDM warm start and eight-step sampler
