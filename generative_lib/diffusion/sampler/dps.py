@@ -44,12 +44,10 @@ class DPSSampler(BaseInverseSampler):
         use_guidance = self.operator is not None and y_cond is not None
 
         for i, t_idx in enumerate(tqdm(time_seq, desc="DPS Steps", leave=False)):
-            prev_t_idx = t_idx - (self.method.timesteps // self.steps)
-            if prev_t_idx < 0: prev_t_idx = -1 
+            prev_t_idx = self._prev_index(time_seq, i)
             
             alpha_bar_t = self._get_alpha_bar(t_idx, len(shape))
             alpha_bar_prev = self._get_alpha_bar(prev_t_idx, len(shape))
-            t_float = t_idx / self.method.timesteps
             
             # Single forward pass — with gradient tracking only when guidance is needed
             if use_guidance:
@@ -58,8 +56,7 @@ class DPSSampler(BaseInverseSampler):
                 x_t_input = x_t
 
             with torch.set_grad_enabled(use_guidance):
-                pred_noise = self.method.predict(self.model, x_t_input, t_float, condition)
-                pred_x0 = (x_t_input - torch.sqrt(1 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
+                pred_x0, pred_noise = self._predict(x_t_input, t_idx, alpha_bar_t, condition)
                 
                 if use_guidance:
                     # DPS: compute gradient of ||A(x̂₀) - y||² w.r.t. x_t

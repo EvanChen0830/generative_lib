@@ -10,24 +10,25 @@ from sklearn.datasets import make_moons
 from torch.utils.data import DataLoader
 
 from generative_lib.consistency_model.method.consistency_model import ConsistencyModel
+from generative_lib.consistency_model.method.improved_consistency_model import ImprovedConsistencyModel
 from generative_lib.consistency_model.sampler.base import BaseConsistencyModelSampler
 from generative_lib.consistency_model.trainer.base import BaseConsistencyModelTrainer
+from generative_lib.consistency_model.trainer.improved import ImprovedConsistencyModelTrainer
 from generative_lib.metrics.distance import calculate_frechet_distance, compute_statistics
 from generative_lib.utils.logger import Logger
 from generative_lib.utils.tracker import ModelTracker
 
 
-class SinusoidalPosEmb(nn.Module):
-    def __init__(self, dim):
+class FourierEmb(nn.Module):
+    """Sinusoidal embedding of the noise input 0.25 * log(sigma), which spans only about [-0.75, 1.1]: frequencies
+    1..16 keep it informative (the usual 1..1e-4 transformer band is nearly constant over that range)."""
+
+    def __init__(self, dim, scale=16.0):
         super().__init__()
-        self.dim = dim
+        self.register_buffer("freqs", torch.exp(torch.linspace(0, math.log(scale), dim // 2)))
 
     def forward(self, x):
-        device = x.device
-        half_dim = self.dim // 2
-        emb = math.log(10000) / max(half_dim - 1, 1)
-        emb = torch.exp(torch.arange(half_dim, device=device) * -emb)
-        emb = x[:, None] * emb[None, :]
+        emb = x[:, None] * self.freqs[None, :]
         return torch.cat((emb.sin(), emb.cos()), dim=-1)
 
 
@@ -35,16 +36,16 @@ class UnconditionalMLP(nn.Module):
     def __init__(self, data_dim=2, time_dim=192, hidden_dim=768):
         super().__init__()
         self.time_mlp = nn.Sequential(
-            SinusoidalPosEmb(time_dim),
+            FourierEmb(time_dim),
             nn.Linear(time_dim, hidden_dim),
             nn.SiLU(),
         )
         self.net = nn.Sequential(
             nn.Linear(data_dim + hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, data_dim),
         )
@@ -59,21 +60,18 @@ class UnconditionalMLP(nn.Module):
 class ConditionalMLP(nn.Module):
     def __init__(self, data_dim=2, cond_dim=128, time_dim=192, hidden_dim=768):
         super().__init__()
-        self.cond_emb = nn.Embedding(3, cond_dim)
+        self.cond_emb = nn.Embedding(2, cond_dim)
         self.time_mlp = nn.Sequential(
-            SinusoidalPosEmb(time_dim),
+            FourierEmb(time_dim),
             nn.Linear(time_dim, hidden_dim),
             nn.SiLU(),
         )
         self.net = nn.Sequential(
             nn.Linear(data_dim + cond_dim + hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, data_dim),
         )
@@ -82,8 +80,7 @@ class ConditionalMLP(nn.Module):
         if t.ndim == 2:
             t = t.squeeze(-1)
         t_emb = self.time_mlp(t.float())
-        cond_ids = condition.squeeze(-1).long()
-        cond_ids = torch.where(cond_ids < 0, torch.full_like(cond_ids, 2), cond_ids.clamp(0, 1))
+        cond_ids = condition.squeeze(-1).long().clamp(0, 1)
         cond_emb = self.cond_emb(cond_ids)
         return self.net(torch.cat([x, cond_emb, t_emb], dim=-1))
 
@@ -91,10 +88,17 @@ class ConditionalMLP(nn.Module):
 def build_parser():
     repo_root = Path(__file__).resolve().parent.parent
     default_output_dir = repo_root / "runs" / "examples" / "two_moons_consistency"
-    parser = argparse.ArgumentParser(description="Conditional two-moons consistency model example")
+    parser = argparse.ArgumentParser(description="Two-moons consistency model example")
     parser.add_argument("--mode", choices=["conditional", "unconditional"], default="conditional")
+    parser.add_argument(
+        "--recipe",
+        choices=["ct", "ict"],
+        default="ct",
+        help="ct: EMA-teacher consistency training with a diffusion warm start; ict: improved CT from scratch "
+        "(stable here but behind ct on two moons: 1-step SWD 0.050 vs 0.030).",
+    )
     parser.add_argument("--epochs", type=int, default=400)
-    parser.add_argument("--pretrain-epochs", type=int, default=0)
+    parser.add_argument("--pretrain-epochs", type=int, default=None, help="Default: 100 for ct, 0 for ict.")
     parser.add_argument("--num-samples", type=int, default=250)
     parser.add_argument("--train-size", type=int, default=20000)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -103,22 +107,25 @@ def build_parser():
     parser.add_argument("--cond-dim", type=int, default=128)
     parser.add_argument("--num-scales", type=int, default=120)
     parser.add_argument("--min-scales", type=int, default=2)
-    parser.add_argument("--sample-steps", type=int, default=2)
-    parser.add_argument("--sigma-min", type=float, default=0.05)
-    parser.add_argument("--sigma-max", type=float, default=1.0)
-    parser.add_argument("--sigma-data", type=float, default=0.5)
-    parser.add_argument("--target-ema-start", type=float, default=0.95)
-    parser.add_argument("--unconditional-value", type=float, default=-1.0)
-    parser.add_argument("--guidance-scale", type=float, default=1.5)
-    parser.add_argument("--cond-weight", type=float, default=1.0)
-    parser.add_argument("--uncond-weight", type=float, default=1.0)
-    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--sample-steps", type=int, default=8)
+    parser.add_argument("--sigma-min", type=float, default=None, help="Default: 0.05 for ct, 0.002 for ict.")
+    parser.add_argument("--ict-initial-scales", type=int, default=10)
+    parser.add_argument("--ict-final-scales", type=int, default=1280)
+    parser.add_argument("--sigma-max", type=float, default=80.0)
+    parser.add_argument("--sigma-data", type=float, default=1.0, help="Std of the standardized data.")
+    parser.add_argument("--target-ema-start", type=float, default=0.99)
+    parser.add_argument(
+        "--use-ct-schedules",
+        action="store_true",
+        help="Use the progressive N(k) and target-EMA schedules for training from scratch.",
+    )
+    parser.add_argument("--lr", type=float, default=None, help="Default: 5e-4 for ct, 1e-4 for ict (5e-4 diverges).")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--ema-decay", type=float, default=0.9999)
+    parser.add_argument("--ema-decay", type=float, default=None, help="Default: 0.9999 for ct, 0.999 for ict.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=default_output_dir)
-    parser.add_argument("--mlflow-uri", type=str, default=None)
+    parser.add_argument("--wandb-mode", type=str, default=None)
     parser.add_argument("--run-name", type=str, default="Consistency_TwoMoons")
     parser.add_argument("--project-name", type=str, default="TwoMoons")
     parser.add_argument("--checkpoint-subdir", type=str, default="consistency")
@@ -126,15 +133,44 @@ def build_parser():
     return parser
 
 
+def build_method(args) -> ConsistencyModel:
+    """Builds the CT or iCT method from the parsed arguments."""
+    if args.recipe == "ict":
+        return ImprovedConsistencyModel(
+            sigma_min=args.sigma_min,
+            sigma_max=args.sigma_max,
+            sigma_data=args.sigma_data,
+            initial_scales=args.ict_initial_scales,
+            final_scales=args.ict_final_scales,
+        )
+    return ConsistencyModel(
+        num_scales=args.num_scales,
+        min_scales=args.min_scales,
+        sigma_min=args.sigma_min,
+        sigma_max=args.sigma_max,
+        sigma_data=args.sigma_data,
+        target_ema_start=args.target_ema_start,
+        use_scale_schedule=args.use_ct_schedules,
+        use_ema_schedule=args.use_ct_schedules,
+    )
+
+
 def main():
     args = build_parser().parse_args()
+    if args.pretrain_epochs is None:
+        args.pretrain_epochs = 0 if args.recipe == "ict" else 100
+    if args.sigma_min is None:
+        args.sigma_min = 0.002 if args.recipe == "ict" else 0.05
+    if args.lr is None:
+        args.lr = 1e-4 if args.recipe == "ict" else 5e-4
+    if args.ema_decay is None:
+        args.ema_decay = 0.999 if args.recipe == "ict" else 0.9999
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    mlruns_dir = output_dir / "mlruns"
     checkpoint_dir = output_dir / "checkpoints" / args.checkpoint_subdir
     suffix = "cond" if args.mode == "conditional" else "uncond"
     figure_path = output_dir / f"two_moons_consistency_{suffix}_comparison.png"
@@ -172,28 +208,19 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     total_schedule_epochs = max(args.pretrain_epochs + args.epochs, 1)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_schedule_epochs)
-    method = ConsistencyModel(
-        num_scales=args.num_scales,
-        min_scales=args.min_scales,
-        sigma_min=args.sigma_min,
-        sigma_max=args.sigma_max,
-        sigma_data=args.sigma_data,
-        target_ema_start=args.target_ema_start,
-        unconditional_value=args.unconditional_value,
-        cond_weight=args.cond_weight,
-        uncond_weight=args.uncond_weight,
-    )
+    method = build_method(args)
 
     logger = Logger(
         project_name=args.project_name,
         run_name=args.run_name,
-        use_mlflow=True,
-        mlflow_uri=args.mlflow_uri or f"file:{mlruns_dir}",
+        use_wandb=True,
+        wandb_mode=args.wandb_mode,
     )
     logger.log_params(
         {
             "epochs": args.epochs,
             "pretrain_epochs": args.pretrain_epochs,
+            "recipe": args.recipe,
             "mode": args.mode,
             "train_size": args.train_size,
             "batch_size": args.batch_size,
@@ -208,10 +235,7 @@ def main():
             "sigma_max": args.sigma_max,
             "sigma_data": args.sigma_data,
             "target_ema_start": args.target_ema_start,
-            "unconditional_value": args.unconditional_value,
-            "guidance_scale": args.guidance_scale,
-            "cond_weight": args.cond_weight,
-            "uncond_weight": args.uncond_weight,
+            "use_ct_schedules": args.use_ct_schedules,
             "lr": args.lr,
             "weight_decay": args.weight_decay,
             "ema_decay": args.ema_decay,
@@ -229,7 +253,8 @@ def main():
         logger=logger,
         save_every_n_epochs=args.save_every,
     )
-    trainer = BaseConsistencyModelTrainer(
+    trainer_cls = ImprovedConsistencyModelTrainer if args.recipe == "ict" else BaseConsistencyModelTrainer
+    trainer = trainer_cls(
         method=method,
         model=model,
         optimizer=optimizer,
@@ -242,33 +267,33 @@ def main():
     )
 
     print(f"Training {args.mode.title()} Consistency Model...")
-    if args.pretrain_epochs > 0:
+    if args.pretrain_epochs > 0 and not args.resume:
         print("Running diffusion pretraining...")
         trainer.pretrain_diffusion(train_loader, epochs=args.pretrain_epochs)
+    elif args.pretrain_epochs > 0:
+        print("Skipping diffusion pretraining because --resume restores the saved CT state.")
     trainer.fit(train_loader, epochs=args.epochs, resume=args.resume)
 
     print("Sampling Comparison...")
     sampler = BaseConsistencyModelSampler(
         method,
-        trainer.ema_model,
+        trainer.get_sampling_model(),
         device,
         steps=args.sample_steps,
         feature_keys=feature_keys,
-        guidance_scale=args.guidance_scale,
-        unconditional_value=args.unconditional_value,
     )
     if args.mode == "conditional":
         cond_0 = torch.zeros(1, 1)
         cond_1 = torch.ones(1, 1)
-        samples_0 = sampler.sample(num_samples=args.num_samples, shape=[2], condition=cond_0).squeeze(0).detach().cpu().numpy()
-        samples_1 = sampler.sample(num_samples=args.num_samples, shape=[2], condition=cond_1).squeeze(0).detach().cpu().numpy()
+        samples_0 = sampler.sample_conditional(args.num_samples, [2], cond_0).squeeze(0).detach().cpu().numpy()
+        samples_1 = sampler.sample_conditional(args.num_samples, [2], cond_1).squeeze(0).detach().cpu().numpy()
         samples = np.concatenate([samples_0, samples_1], axis=0)
         labels = np.concatenate(
             [np.zeros((args.num_samples, 1), dtype=np.float32), np.ones((args.num_samples, 1), dtype=np.float32)],
             axis=0,
         )
     else:
-        samples = sampler.sample(num_samples=args.num_samples * 2, shape=[2]).detach().cpu().numpy()
+        samples = sampler.sample_unconditional(args.num_samples * 2, [2]).detach().cpu().numpy()
         labels = None
 
     print("Computing metrics...")
@@ -301,7 +326,6 @@ def main():
         "Method: consistency_model",
         f"Mode: {args.mode}",
         f"FD Consistency: {fd_val:.4f}",
-        f"Guidance Scale: {args.guidance_scale}",
         f"Figure: {figure_path}",
         f"Samples: {samples_path}",
     ]
